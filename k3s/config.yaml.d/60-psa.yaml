@@ -1,0 +1,2 @@
+kube-apiserver-arg+:
+  - "admission-control-config-file=/var/lib/rancher/k3s/server/psa.yaml"

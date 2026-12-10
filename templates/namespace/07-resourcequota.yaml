@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: ${NAMESPACE}-quota
+  namespace: ${NAMESPACE}
+spec:
+  hard:
+    pods: "${QUOTA_PODS}"
+    requests.cpu: ${QUOTA_CPU}
+    requests.memory: ${QUOTA_MEMORY}
+    limits.memory: ${QUOTA_MEMORY}
+    requests.storage: ${QUOTA_STORAGE}
+    persistentvolumeclaims: "${QUOTA_PVCS}"
+    services.nodeports: "${QUOTA_NODEPORTS}"
+    services.loadbalancers: "0"

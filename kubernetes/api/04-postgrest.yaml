@@ -1,0 +1,94 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgrest
+  namespace: api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgrest
+  template:
+    metadata:
+      labels:
+        app: postgrest
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgrest
+          image: postgrest/postgrest:v16.7
+          ports:
+            - name: http
+              containerPort: 3000
+            - name: admin
+              containerPort: 3001
+          env:
+            - name: PGRST_DB_URI
+              value: "postgresql://authenticator@postgres.database.svc.cluster.local:5432/webapp"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgrest-secrets
+                  key: authenticator-password
+            - name: PGRST_DB_POOL
+              value: "5"
+            - name: PGRST_DB_SCHEMAS
+              value: "api"
+            - name: PGRST_DB_ANON_ROLE
+              value: "anon"
+            - name: PGRST_DB_MAX_ROWS
+              value: "100"
+            - name: PGRST_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: postgrest-secrets
+                  key: jwt-secret
+            - name: PGRST_SERVER_PORT
+              value: "3000"
+            - name: PGRST_ADMIN_SERVER_PORT
+              value: "3001"
+            - name: PGRST_LOG_LEVEL
+              value: "error"
+            - name: PGRST_OPENAPI_MODE
+              value: "disabled"
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: admin
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /live
+              port: admin
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              memory: 32Mi
+              cpu: 25m
+            limits:
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgrest
+  namespace: api
+spec:
+  selector:
+    app: postgrest
+  ports:
+    - name: http
+      port: 3000
+      targetPort: http

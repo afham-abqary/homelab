@@ -1,0 +1,108 @@
+name: validate
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secret-scan:
+    name: secret scan
+    runs-on: ubuntu-24.04
+    steps:
+      - name: checkout (actions/checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks v8.30.1 (full history)
+        run: >-
+          docker run --rm -v "$PWD:/repo"
+          -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*'
+          ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          git --redact --no-banner -v /repo
+
+  yaml-lint:
+    name: yaml lint
+    runs-on: ubuntu-24.04
+    steps:
+      - name: checkout (actions/checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: yamllint 1.38.0
+        run: |
+          python3 -m pip install --user --quiet yamllint==1.38.0
+          python3 -m yamllint --strict .
+
+  kubernetes:
+    name: schema + security lint
+    runs-on: ubuntu-24.04
+    steps:
+      - name: checkout (actions/checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: render namespace templates with the example values
+        run: |
+          command -v envsubst || sudo apt-get install -y gettext-base
+          sh scripts/render-namespace.sh templates/namespace/values.example.env rendered
+      - name: kubeconform v0.8.0 (schema validation)
+        run: >-
+          docker run --rm -v "$PWD:/w" -w /w
+          ghcr.io/yannh/kubeconform@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
+          -strict -summary kubernetes rendered
+      - name: kube-linter v0.8.3 (security misconfiguration)
+        run: >-
+          docker run --rm -v "$PWD:/w" -w /w
+          ghcr.io/stackrox/kube-linter@sha256:f2bfce7879206d32f69ab6572c376f916643f54ca291ac38cf7d01ef591ff3f9
+          lint --config .kube-linter.yaml kubernetes rendered
+
+  kind-dry-run:
+    name: server dry-run
+    runs-on: ubuntu-24.04
+    steps:
+      - name: checkout (actions/checkout v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: install kind v0.33.0 (checksum verified)
+        run: |
+          curl -fsSLo kind https://github.com/kubernetes-sigs/kind/releases/download/v0.33.0/kind-linux-amd64
+          echo "aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d  kind" | sha256sum -c -
+          sudo install -m 0755 kind /usr/local/bin/kind
+          rm kind
+      - name: create throwaway cluster (kindest/node v1.37.0)
+        run: >-
+          kind create cluster --name ci --wait 120s
+          --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+      - name: fill placeholders with example values
+        run: |
+          set -a; . ./preflight.example.env; set +a
+          vars=$(sed -n 's/^\([A-Z][A-Z0-9_]*\)=.*/${\1}/p' preflight.example.env | tr '\n' ' ')
+          for f in $(find kubernetes -name '*.yaml'); do
+            mkdir -p "/tmp/ci/$(dirname "$f")"
+            envsubst "$vars" < "$f" > "/tmp/ci/$f"
+          done
+          if grep -rnE '\$\{[A-Z][A-Z0-9_]*\}' /tmp/ci; then echo "unfilled placeholder"; exit 1; fi
+      - name: create namespaces, Pod Security restricted unless the file says otherwise
+        run: |
+          for f in $(grep -rlE '^kind: Namespace' /tmp/ci/kubernetes); do
+            ns=$(kubectl apply -f "$f" -o name)
+            kubectl label "$ns" pod-security.kubernetes.io/enforce=restricted 2>/dev/null || true
+            kubectl get "$ns" --show-labels
+          done
+      - name: server dry-run of every manifest
+        run: |
+          set +o pipefail
+          rc=0
+          for d in /tmp/ci/kubernetes/*/; do
+            echo "=== $(basename "$d")"
+            kubectl apply --dry-run=server -f "$d" 2>&1 | tee /tmp/out.txt
+            if [ "${PIPESTATUS[0]}" -ne 0 ]; then rc=1; fi
+            if grep -q 'would violate PodSecurity' /tmp/out.txt; then echo "FAIL: pods would be rejected by Pod Security"; rc=1; fi
+          done
+          exit $rc

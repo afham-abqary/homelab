@@ -1,0 +1,87 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: restic-r2
+  namespace: database
+spec:
+  schedule: "30 2 * * *"
+  timeZone: "Asia/Kuala_Lumpur"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app: restic-r2
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            fsGroup: 70
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: restic
+              image: restic/restic:0.20.0
+              envFrom:
+                - secretRef:
+                    name: restic-r2
+              env:
+                - name: RESTIC_REPOSITORY
+                  value: "s3:https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${R2_BUCKET}"
+                - name: AWS_DEFAULT_REGION
+                  value: "auto"
+                - name: HOME
+                  value: /tmp
+                - name: RESTIC_CACHE_DIR
+                  value: /tmp/restic-cache
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+
+                  if ! restic cat config > /dev/null 2>&1; then
+                    echo "No repository yet: initialising"
+                    restic init
+                  fi
+
+                  restic backup /backups --host homelab --tag pgdump --exclude '*.partial'
+
+                  restic forget --host homelab --tag pgdump --keep-daily 7 --keep-weekly 4 --keep-monthly 6 --prune
+
+                  restic check
+
+                  restic snapshots --host homelab
+                  echo "OFFSITE BACKUP OK"
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  memory: 64Mi
+                  cpu: 50m
+                limits:
+                  memory: 512Mi
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: postgres-backups
+            - name: tmp
+              emptyDir:
+                sizeLimit: 256Mi

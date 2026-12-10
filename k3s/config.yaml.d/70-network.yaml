@@ -1,0 +1,5 @@
+disable:
+  - "traefik"
+  - "servicelb"
+kube-proxy-arg+:
+  - "nodeport-addresses=<NODE_TAILSCALE_IP>/32"

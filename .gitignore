@@ -1,0 +1,14 @@
+*.env
+!values.example.env
+.env*
+*kubeconfig*
+*.kube/
+*secret*.yaml
+*.pem
+*.key
+*.crt
+*.p12
+*.bak*
+rendered/
+out/
+!preflight.example.env

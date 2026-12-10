@@ -1,0 +1,13 @@
+write-kubeconfig-mode: "0600"
+tls-san:
+  - "<NODE_TAILSCALE_IP>"
+  - "<NODE_HOSTNAME>"
+  - "<NODE_HOSTNAME>.<TAILNET>.ts.net"
+secrets-encryption: true
+protect-kernel-defaults: true
+kube-apiserver-arg:
+  - "audit-log-path=/var/lib/rancher/k3s/server/logs/audit.log"
+  - "audit-policy-file=/var/lib/rancher/k3s/server/audit.yaml"
+  - "audit-log-maxage=30"
+  - "audit-log-maxbackup=5"
+  - "audit-log-maxsize=50"

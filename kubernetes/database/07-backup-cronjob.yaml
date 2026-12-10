@@ -1,0 +1,98 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: postgres-backup
+  namespace: database
+spec:
+  schedule: "0 2 * * *"
+  timeZone: "Asia/Kuala_Lumpur"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 900
+      template:
+        metadata:
+          labels:
+            app: postgres-backup
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            fsGroup: 70
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: pg-dump
+              image: postgres:18.7-alpine
+              env:
+                - name: PGHOST
+                  value: postgres.database.svc.cluster.local
+                - name: PGPORT
+                  value: "5432"
+                - name: PGDATABASE
+                  value: webapp
+                - name: PGUSER
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgres-backup
+                      key: username
+                - name: PGPASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: postgres-backup
+                      key: password
+                - name: TZ
+                  value: "MYT-8"
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+
+                  tries=0
+                  until pg_isready -q; do
+                    tries=$((tries + 1))
+                    if [ "$tries" -ge 30 ]; then echo "Postgres not reachable after 60s"; exit 1; fi
+                    sleep 2
+                  done
+
+                  file="/backups/webapp-$(date +%Y-%m-%d_%H%M).dump"
+                  pg_dump --format=custom --no-password --file="$file.partial"
+                  mv "$file.partial" "$file"
+
+                  pg_restore --list "$file" > /dev/null
+                  echo "Backup OK: $file"
+
+                  find /backups -name 'webapp-*.dump' -mtime +7 -print -delete
+                  find /backups -name '*.partial' -mmin +60 -print -delete
+
+                  ls -lh /backups
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              resources:
+                requests:
+                  memory: 64Mi
+                  cpu: 50m
+                limits:
+                  memory: 256Mi
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: postgres-backups
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi

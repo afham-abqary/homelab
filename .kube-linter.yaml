@@ -1,0 +1,17 @@
+checks:
+  doNotAutoAddDefaults: true
+  include:
+    - drop-net-raw-capability
+    - host-ipc
+    - host-network
+    - host-pid
+    - latest-tag
+    - no-read-only-root-fs
+    - privilege-escalation-container
+    - privileged-container
+    - run-as-non-root
+    - sensitive-host-mounts
+    - unset-memory-requirements
+    - writable-host-mount
+  exclude:
+    - unset-cpu-requirements

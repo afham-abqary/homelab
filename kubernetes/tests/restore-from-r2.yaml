@@ -1,0 +1,124 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: restore-from-r2
+  namespace: database
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: restic-r2
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: restic-restore
+          image: restic/restic:0.20.0
+          envFrom:
+            - secretRef:
+                name: restic-r2
+          env:
+            - name: RESTIC_REPOSITORY
+              value: "s3:https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${R2_BUCKET}"
+            - name: AWS_DEFAULT_REGION
+              value: "auto"
+            - name: HOME
+              value: /tmp
+            - name: RESTIC_CACHE_DIR
+              value: /tmp/restic-cache
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              restic snapshots --host homelab --tag pgdump
+              restic restore latest --host homelab --tag pgdump --target /restore --verify
+              echo "--- restored files ---"
+              ls -l /restore/backups
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              memory: 64Mi
+              cpu: 50m
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: restore
+              mountPath: /restore
+            - name: tmp
+              mountPath: /tmp
+      containers:
+        - name: check
+          image: postgres:18.7-alpine
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              echo "--- 1. R2 copy vs local copy (sha256) ---"
+              same=0; diff=0
+              for f in /restore/backups/*.dump; do
+                name=$(basename "$f")
+                if [ ! -f "/backups/$name" ]; then
+                  echo "skip  $name (already deleted locally by the 7-day retention)"
+                  continue
+                fi
+                a=$(sha256sum "$f" | cut -d' ' -f1)
+                b=$(sha256sum "/backups/$name" | cut -d' ' -f1)
+                if [ "$a" = "$b" ]; then echo "same  $name"; same=$((same + 1))
+                else echo "DIFF  $name"; diff=$((diff + 1)); fi
+              done
+              echo "identical: $same, different: $diff"
+              if [ "$diff" -ne 0 ] || [ "$same" -eq 0 ]; then echo "FAIL: R2 copy does not match"; exit 1; fi
+
+              echo "--- 2. newest restored dump is a readable pg_dump ---"
+              latest=$(ls -1t /restore/backups/webapp-*.dump | head -n 1)
+              echo "Reading: $latest"
+              pg_restore --list "$latest" > /tmp/toc.txt
+              echo "TOC entries: $(grep -cv '^;' /tmp/toc.txt)"
+              echo "tables:"
+              grep ' TABLE ' /tmp/toc.txt | grep -v 'TABLE DATA' || true
+              grep -q 'TABLE public restore_check' /tmp/toc.txt
+              echo "R2 RESTORE TEST OK"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              memory: 32Mi
+              cpu: 25m
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: restore
+              mountPath: /restore
+              readOnly: true
+            - name: backups
+              mountPath: /backups
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: restore
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: backups
+          persistentVolumeClaim:
+            claimName: postgres-backups

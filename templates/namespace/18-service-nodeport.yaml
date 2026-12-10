@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: ${APP}-nodeport
+  namespace: ${NAMESPACE}
+spec:
+  type: NodePort
+  externalTrafficPolicy: Local
+  selector:
+    app: ${APP}
+  ports:
+    - name: http
+      port: ${SERVICE_PORT}
+      targetPort: ${CONTAINER_PORT}
+      nodePort: ${NODE_PORT}

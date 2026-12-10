@@ -1,0 +1,89 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: restore-test
+  namespace: database
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: postgres-backup
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pg-restore
+          image: postgres:18.7-alpine
+          env:
+            - name: PGHOST
+              value: postgres.database.svc.cluster.local
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-superuser
+                  key: username
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-superuser
+                  key: password
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              tries=0
+              until pg_isready -q; do
+                tries=$((tries + 1))
+                if [ "$tries" -ge 30 ]; then echo "Postgres not reachable after 60s"; exit 1; fi
+                sleep 2
+              done
+
+              latest=$(ls -1t /backups/webapp-*.dump | head -n 1)
+              echo "Restoring: $latest"
+
+              psql -d postgres -v ON_ERROR_STOP=1 \
+                -c "DROP DATABASE IF EXISTS restore_test;" \
+                -c "CREATE DATABASE restore_test OWNER webapp_owner;"
+
+              pg_restore --dbname=restore_test --exit-on-error "$latest"
+
+              echo "--- checks ---"
+              psql -d restore_test -At -v ON_ERROR_STOP=1 \
+                -c "SELECT 'row 1: ' || note FROM restore_check WHERE id = 1;" \
+                -c "SELECT 'table owner: ' || tableowner FROM pg_tables WHERE tablename = 'restore_check';" \
+                -c "SELECT 'viewer can read: ' || has_table_privilege('viewer', 'public.restore_check', 'SELECT');"
+              echo "RESTORE TEST OK"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              memory: 64Mi
+              cpu: 50m
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: backups
+              mountPath: /backups
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: backups
+          persistentVolumeClaim:
+            claimName: postgres-backups
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

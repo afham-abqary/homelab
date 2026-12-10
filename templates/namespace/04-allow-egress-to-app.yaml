@@ -1,0 +1,21 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ${APP}-egress-to-${PEER_APP}
+  namespace: ${NAMESPACE}
+spec:
+  podSelector:
+    matchLabels:
+      app: ${APP}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ${PEER_NAMESPACE}
+          podSelector:
+            matchLabels:
+              app: ${PEER_APP}
+      ports:
+        - protocol: TCP
+          port: ${PEER_PORT}
