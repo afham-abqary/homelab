@@ -1,0 +1,88 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: claude-code
+  namespace: claude
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: claude-code
+  template:
+    metadata:
+      labels:
+        app: claude-code
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: claude-code
+          image: node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -e
+              mkdir -p "$CLAUDE_CONFIG_DIR" "$HOME/inbox" "$HOME/work"
+              cp /config/settings.json /config/CLAUDE.md "$CLAUDE_CONFIG_DIR/"
+              if [ "$(claude --version 2>/dev/null | cut -d' ' -f1)" != "$CLAUDE_CODE_VERSION" ]; then
+                npm install -g "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+              fi
+              until [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ] && [ -f "$HOME/.remote-control-ready" ]; do
+                echo "waiting: log in and run the one-time Remote Control setup (see README)"
+                sleep 60
+              done
+              cd "$HOME/work"
+              exec claude remote-control --name homelab-research --spawn same-dir
+          env:
+            - name: CLAUDE_CODE_VERSION
+              value: "2.1.332"
+            - name: HOME
+              value: /home/claude
+            - name: CLAUDE_CONFIG_DIR
+              value: /home/claude/.claude
+            - name: NPM_CONFIG_PREFIX
+              value: /home/claude/.npm-global
+            - name: PATH
+              value: /home/claude/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+            - name: TMPDIR
+              value: /tmp
+            - name: DISABLE_AUTOUPDATER
+              value: "1"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              memory: 256Mi
+              cpu: 100m
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: home
+              mountPath: /home/claude
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: home
+          persistentVolumeClaim:
+            claimName: claude-home
+        - name: config
+          configMap:
+            name: claude-config
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
